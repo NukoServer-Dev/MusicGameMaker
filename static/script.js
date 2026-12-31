@@ -1,3 +1,11 @@
+const { FFmpeg } = await import(
+  'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js'
+);
+
+const { fetchFile, toBlobURL } = await import(
+  'https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.1/dist/esm/index.js'
+);
+
 (() => {
   'use strict';
 
@@ -14,6 +22,52 @@
   const keyFlashTimers = new Map();
   const audio = new Audio();
   audio.preload = 'metadata';
+
+  const ffmpeg = new FFmpeg();
+
+  let ffmpegLoaded = false;
+  let ffmpegLoading = null;
+
+  async function ensureFFmpeg() {
+    if (ffmpegLoaded) return;
+
+    if (ffmpegLoading) {
+      await ffmpegLoading;
+      return;
+    }
+
+    ffmpegLoading = (async () => {
+      const baseURL =
+        'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm';
+
+      const workerURL = new URL(
+        '/static/ffmpeg/worker.js',
+        location.origin
+      ).href;
+
+      await ffmpeg.load({
+        coreURL: await toBlobURL(
+          `${baseURL}/ffmpeg-core.js`,
+          'text/javascript'
+        ),
+
+        wasmURL: await toBlobURL(
+          `${baseURL}/ffmpeg-core.wasm`,
+          'application/wasm'
+        ),
+
+        classWorkerURL: workerURL,
+      });
+
+      ffmpegLoaded = true;
+    })();
+
+    try {
+      await ffmpegLoading;
+    } finally {
+      ffmpegLoading = null;
+    }
+  }
 
   const state = {
     context: null,
@@ -146,8 +200,14 @@
     dropZone.classList.remove('dragging');
   }));
   dropZone.addEventListener('drop', (event) => {
-    const file = [...event.dataTransfer.files].find((item) => item.type.startsWith('audio/'));
-    if (file) loadAudio(file);
+    const file = [...event.dataTransfer.files].find((item) =>
+      item.type.startsWith('audio/') ||
+      isMp4(item)
+    );
+
+    if (file) {
+      loadAudio(file);
+    }
   });
 
   audioInput.addEventListener('change', () => {
@@ -155,45 +215,145 @@
     if (file) loadAudio(file);
   });
 
+  function isMp4(file) {
+    return (
+      file.type === 'video/mp4' ||
+      file.name.toLowerCase().endsWith('.mp4')
+    );
+  }
+
+  async function convertMp4ToWav(file) {
+    await ensureFFmpeg();
+
+    const inputName = 'input.mp4';
+    const outputName = 'output.wav';
+
+    try {
+      await ffmpeg.writeFile(inputName, await fetchFile(file));
+
+      const result = await ffmpeg.exec([
+        '-i', inputName,
+        '-vn',
+        '-acodec', 'pcm_s16le',
+        '-ar', '44100',
+        '-ac', '2',
+        outputName,
+      ]);
+
+      if (result !== 0) {
+        throw new Error('FFmpeg conversion failed');
+      }
+
+      const data = await ffmpeg.readFile(outputName);
+
+      return new Blob([data], {
+        type: 'audio/wav',
+      });
+    } finally {
+      for (const name of [inputName, outputName]) {
+        try {
+          await ffmpeg.deleteFile(name);
+        } catch {}
+      }
+    }
+  }
+
   async function loadAudio(file) {
-    if (!file.type.startsWith('audio/')) {
+    const mp4 = isMp4(file);
+
+    if (!mp4 && !file.type.startsWith('audio/')) {
       showToast('音声ファイルを選択してください');
       return;
     }
+
     $('#audio-title').textContent = file.name;
     $('#audio-subtitle').textContent = '読み込み中…';
     $('#track-label').textContent = file.name.toUpperCase();
     $('#play-button').disabled = true;
     $('#stage-empty').classList.remove('hidden');
+
     state.running = false;
+    state.audioBuffer = null;
+    state.notes = [];
+
     audio.pause();
     audio.currentTime = 0;
-    if (state.objectUrl) URL.revokeObjectURL(state.objectUrl);
-    state.objectUrl = URL.createObjectURL(file);
-    audio.src = state.objectUrl;
-    audio.playbackRate = state.speed;
+
+    if (state.objectUrl) {
+      URL.revokeObjectURL(state.objectUrl);
+      state.objectUrl = null;
+    }
+
     state.audioEnded = false;
 
     try {
-      if (!state.context) state.context = new (window.AudioContext || window.webkitAudioContext)();
-      if (state.context.state === 'suspended') await state.context.resume();
-      const buffer = await file.arrayBuffer();
+      if (!state.context) {
+        state.context = new (
+          window.AudioContext ||
+          window.webkitAudioContext
+        )();
+      }
+
+      if (state.context.state === 'suspended') {
+        await state.context.resume();
+      }
+
+      let audioFile = file;
+
+      if (mp4) {
+        showToast('MP4から音声を抽出しています…');
+
+        audioFile = await convertMp4ToWav(file);
+      }
+
+      state.objectUrl = URL.createObjectURL(audioFile);
+
+      audio.src = state.objectUrl;
+      audio.playbackRate = state.speed;
+
+      const buffer = await audioFile.arrayBuffer();
+
       state.audioBuffer = await state.context.decodeAudioData(buffer);
+
       generateChart(state.audioBuffer);
-      $('#duration').textContent = formatTime(state.audioBuffer.duration / state.speed);
+
+      $('#duration').textContent = formatTime(
+        state.audioBuffer.duration / state.speed
+      );
+
       $('#current-time').textContent = '00:00';
       $('#progress-fill').style.width = '0%';
-      $('#audio-subtitle').textContent = `${formatTime(state.audioBuffer.duration)} · ${difficultyName()} の譜面を生成`;
+
+      $('#audio-subtitle').textContent =
+        `${formatTime(state.audioBuffer.duration)} · ${difficultyName()} の譜面を生成`;
+
       $('#play-button').disabled = false;
+
       state.score = 0;
       state.combo = 0;
+
       updateHud();
-      showToast(`${state.notes.length} 個のノーツを生成しました`);
+
+      showToast(
+        `${state.notes.length} 個のノーツを生成しました`
+      );
+
     } catch (error) {
       console.error(error);
-      $('#audio-subtitle').textContent = 'この音声形式は読み込めませんでした';
+
+      state.audioBuffer = null;
+      state.notes = [];
+
+      $('#audio-subtitle').textContent =
+        'この音声形式は読み込めませんでした';
+
       $('#play-button').disabled = false;
-      showToast('音声の読み込みに失敗しました。別の形式をお試しください');
+
+      showToast(
+        mp4
+          ? 'MP4の音声抽出に失敗しました'
+          : '音声の読み込みに失敗しました'
+      );
     }
   }
 

@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#090b13">
   <title>音ゲーメーカー</title>
   <link rel="stylesheet" href="static/style.css">
-  <script src="static/script.js" defer></script>
+  <script src="static/script.js" type="module" defer></script>
   <meta property="og:type" content="website">
   <meta property="og:title" content="音ゲーメーカー">
   <meta property="og:description" content="音ゲーの譜面を簡単に作成して遊べます。">
@@ -39,7 +39,12 @@
     <section class="workspace">
       <aside class="control-panel">
         <label class="upload-zone" for="audio-file" id="audio-drop">
-          <input id="audio-file" type="file" accept="audio/* .mp4" hidden>
+          <input
+            id="audio-file"
+            type="file"
+            accept="audio/*,video/mp4,.mp4"
+            hidden
+          >
           <span class="upload-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none">
               <path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v4.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V14"
                 stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
